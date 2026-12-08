@@ -29,6 +29,9 @@ CREATE TABLE IF NOT EXISTS leads (
     website         TEXT,
     social_url      TEXT,
     website_status  TEXT,   -- none | social_only | platform_only | listed | live | broken
+    website_check   TEXT,   -- found | maybe | not_found | live | broken (check-websites)
+    possible_website TEXT,  -- a "maybe" site to confirm by hand
+    website_checked_at TEXT,
     score           REAL,
     -- your pipeline
     stage           TEXT NOT NULL DEFAULT 'new'
@@ -75,6 +78,9 @@ MIGRATIONS = {
     "lon": "REAL",
     "is_chain": "INTEGER NOT NULL DEFAULT 0",
     "social_url": "TEXT",
+    "website_check": "TEXT",
+    "possible_website": "TEXT",
+    "website_checked_at": "TEXT",
 }
 
 # Contact fields keep what's already stored (yours or an earlier fetch) and only fill blanks.
