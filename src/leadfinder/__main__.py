@@ -7,7 +7,8 @@ import csv
 import sys
 
 from . import config, db
-from .sources import colorado_sos
+from .enrich import match
+from .sources import colorado_sos, osm
 
 
 def cmd_fetch_sos(args) -> int:
@@ -26,10 +27,67 @@ def cmd_fetch_sos(args) -> int:
     return 0
 
 
+def cmd_fetch_osm(args) -> int:
+    print(f"Querying OpenStreetMap for businesses in {args.city}, {args.state}...")
+    records = osm.fetch(args.city, args.state)
+    conn = db.connect(config.db_path())
+    new, updated = db.upsert_leads(conn, osm.SOURCE_NAME, records)
+    by_status: dict[str, int] = {}
+    for r in records:
+        if not r.is_chain:
+            by_status[r.website_status] = by_status.get(r.website_status, 0) + 1
+    chains = sum(r.is_chain for r in records)
+    print(f"Done: {len(records)} businesses ({new} new, {updated} updated), {chains} chains")
+    for status in ("none", "social_only", "platform_only", "listed"):
+        print(f"  {status:14} {by_status.get(status, 0)}")
+    if not records:
+        print("No results. Check the city name matches OpenStreetMap's boundary name.")
+    return 0
+
+
+def cmd_match(args) -> int:
+    conn = db.connect(config.db_path())
+    counts = match.run(conn, city=args.city, auto=args.auto, review=args.review)
+    print(f"Compared {counts['compared']} candidate pairs: "
+          f"{counts['auto']} auto-linked, {counts['review']} need review")
+    if counts["review"]:
+        print("Review them with: python -m leadfinder links --status review")
+    return 0
+
+
+def cmd_links(args) -> int:
+    conn = db.connect(config.db_path())
+    rows = db.list_links(conn, status=args.status, limit=args.limit)
+    if not rows:
+        print("No links. Run fetch-sos, fetch-osm, then match.")
+        return 0
+    for r in rows:
+        print(f"[{r['id']}] {r['score']:.2f} {r['status']}")
+        print(f"    SOS: {r['sos_name']}  |  {r['sos_address'] or '-'}  |  formed {r['formed_on'] or '-'}")
+        print(f"    OSM: {r['osm_name']}  |  {r['osm_address'] or '-'}  |  {r['phone'] or 'no phone'}"
+              f"  |  website: {r['website_status']}")
+    return 0
+
+
+def cmd_link(args) -> int:
+    conn = db.connect(config.db_path())
+    status = {"confirm": "confirmed", "reject": "rejected"}[args.action]
+    if db.set_link_status(conn, args.link_id, status):
+        print(f"Link {args.link_id} {status}.")
+        return 0
+    print(f"No link with id {args.link_id}.", file=sys.stderr)
+    return 1
+
+
 def cmd_list(args) -> int:
     conn = db.connect(config.db_path())
-    rows = db.list_leads(conn, city=args.city, stage=args.stage, limit=args.limit)
-    cols = ["id", "name", "address", "city", "entity_type", "formed_on", "stage"]
+    rows = db.list_leads(
+        conn, city=args.city, stage=args.stage, source=args.source,
+        has_phone=args.has_phone, no_website=args.no_website,
+        include_chains=args.include_chains, limit=args.limit,
+    )
+    cols = ["id", "source", "name", "address", "city", "category", "phone",
+            "email", "website_status", "formed_on", "stage"]
     if args.csv:
         writer = csv.writer(sys.stdout)
         writer.writerow(cols)
@@ -37,11 +95,11 @@ def cmd_list(args) -> int:
             writer.writerow([r[c] for c in cols])
         return 0
     if not rows:
-        print("No leads yet. Try: python -m leadfinder fetch-sos --city 'Fort Collins'")
+        print("No leads match. Try: python -m leadfinder fetch-osm --city 'Fort Collins'")
         return 0
     for r in rows:
-        print(f"{r['id']:>5}  {r['formed_on'] or '':10}  {r['stage']:9}  "
-              f"{r['name'][:40]:40}  {r['address'] or ''}")
+        print(f"{r['id']:>5}  {r['source']:12}  {r['name'][:36]:36}  "
+              f"{(r['phone'] or '-'):16}  {(r['website_status'] or '?'):13}  {r['address'] or ''}")
     print(f"\n{len(rows)} shown")
     return 0
 
@@ -58,9 +116,36 @@ def main(argv: list[str] | None = None) -> int:
     p.add_argument("--include-inactive", action="store_true", help="Include entities not in good standing")
     p.set_defaults(func=cmd_fetch_sos)
 
+    p = sub.add_parser("fetch-osm", help="Pull businesses from OpenStreetMap")
+    p.add_argument("--city", default="Fort Collins")
+    p.add_argument("--state", default="Colorado")
+    p.set_defaults(func=cmd_fetch_osm)
+
+    p = sub.add_parser("match", help="Link SOS registrations to OSM businesses")
+    p.add_argument("--city")
+    p.add_argument("--auto", type=float, default=match.AUTO_THRESHOLD,
+                   help=f"Auto-link at or above this score (default {match.AUTO_THRESHOLD})")
+    p.add_argument("--review", type=float, default=match.REVIEW_THRESHOLD,
+                   help=f"Flag for review at or above this score (default {match.REVIEW_THRESHOLD})")
+    p.set_defaults(func=cmd_match)
+
+    p = sub.add_parser("links", help="Show SOS-OSM links")
+    p.add_argument("--status", choices=["auto", "review", "confirmed", "rejected"])
+    p.add_argument("--limit", type=int, default=50)
+    p.set_defaults(func=cmd_links)
+
+    p = sub.add_parser("link", help="Confirm or reject a link")
+    p.add_argument("link_id", type=int)
+    p.add_argument("action", choices=["confirm", "reject"])
+    p.set_defaults(func=cmd_link)
+
     p = sub.add_parser("list", help="Show leads in the local database")
     p.add_argument("--city")
     p.add_argument("--stage")
+    p.add_argument("--source", choices=["colorado_sos", "osm"])
+    p.add_argument("--has-phone", action="store_true", help="Only leads with a phone number")
+    p.add_argument("--no-website", action="store_true", help="Only leads with no website or social-only")
+    p.add_argument("--include-chains", action="store_true", help="Include chain/brand locations")
     p.add_argument("--limit", type=int, default=50)
     p.add_argument("--csv", action="store_true", help="Print as CSV")
     p.set_defaults(func=cmd_list)

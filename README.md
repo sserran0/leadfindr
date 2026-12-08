@@ -4,7 +4,7 @@ A tool for finding local Colorado businesses that don't have a website and track
 
 ## Status
 
-Early. Right now it pulls recent business registrations from the Colorado Secretary of State registry into a local SQLite database and lists them.
+Early. It pulls recent business registrations from the Colorado Secretary of State registry and storefront businesses from OpenStreetMap into a local SQLite database, links records that are the same business, and lists leads with a phone number and no known website.
 
 ## Setup
 
@@ -21,19 +21,31 @@ cp .env.example .env              # optional settings
 # Businesses registered in Fort Collins in the last 90 days
 python -m leadfinder fetch-sos --city "Fort Collins" --days 90
 
-# See what's in the database
-python -m leadfinder list --limit 25
-python -m leadfinder list --csv > data/leads.csv
+# Storefront businesses from OpenStreetMap
+python -m leadfinder fetch-osm --city "Fort Collins"
+
+# Link registrations to storefronts, then review the uncertain ones
+python -m leadfinder match
+python -m leadfinder links --status review
+python -m leadfinder link 12 confirm      # or: link 12 reject
+
+# The call list: has a phone, no website (or social media only), no chains
+python -m leadfinder list --has-phone --no-website
+python -m leadfinder list --has-phone --no-website --csv > data/call-list.csv
 ```
 
-Running `fetch-sos` again is safe. Registry fields get refreshed, while your pipeline stage and any enriched contact info stay the same.
+Running fetches again is safe. Source fields get refreshed, while your pipeline stage, contact info you added, and link decisions stay the same.
+
+### How matching works
+
+Each SOS–OSM pair that shares a word in its name gets a score from name similarity and address agreement. At 0.85 or above with a strong name match, the pair links automatically. Between 0.70 and 0.85 it waits for your review. SOS addresses are often the owner's home, so a different address sends a pair to review instead of ruling it out, and neighbors with the same address can't auto-link on the address alone.
 
 ## Data sources
 
 | Source | Cost | Gives us | Status |
 |---|---|---|---|
 | Colorado SOS business entities ([4ykn-tg5h](https://data.colorado.gov/Business/Business-Entities-in-Colorado/4ykn-tg5h)) | Free, public domain | Name, address, type, formation date | Done |
-| OpenStreetMap (Overpass API) | Free | Phone, website, email tags (patchy) | Planned |
+| OpenStreetMap (Overpass API) | Free | Storefronts, phone, website, email tags (patchy) | Done |
 | Google Places API | Free tier, needs a billing account | Website, phone, reviews | Optional, later |
 
 Note: many SOS entries are home-based LLCs or holding companies, so the principal address is often a residence. Filtering those out is part of the enrichment work.
@@ -41,7 +53,7 @@ Note: many SOS entries are home-based LLCs or holding companies, so the principa
 ## Roadmap
 
 - [x] Colorado SOS fetch → SQLite
-- [ ] OpenStreetMap source + fuzzy matching against SOS records (name + address)
+- [x] OpenStreetMap source + fuzzy matching against SOS records (name + address)
 - [ ] Website check: guess likely domains, classify as none / social-only / platform-only / live / broken
 - [ ] Lead scoring
 - [ ] Outreach: email drafts, call scripts, outreach log, follow-up reminders
