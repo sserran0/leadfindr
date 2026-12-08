@@ -6,7 +6,7 @@ import argparse
 import csv
 import sys
 
-from . import config, db
+from . import config, db, export
 from .enrich import match
 from .sources import colorado_sos, osm
 
@@ -79,6 +79,17 @@ def cmd_link(args) -> int:
     return 1
 
 
+def cmd_export(args) -> int:
+    conn = db.connect(config.db_path())
+    stages = None if args.all_stages else ["new", "qualified"]
+    data = export.rows(conn, args.preset, city=args.city, stages=stages)
+    path = export.write_csv(args.out or export.default_path(args.preset, args.city), data)
+    print(f"Wrote {len(data)} leads to {path}")
+    if not data:
+        print("Nothing matched. Have you run fetch-osm?")
+    return 0
+
+
 def cmd_list(args) -> int:
     conn = db.connect(config.db_path())
     rows = db.list_leads(
@@ -138,6 +149,15 @@ def main(argv: list[str] | None = None) -> int:
     p.add_argument("link_id", type=int)
     p.add_argument("action", choices=["confirm", "reject"])
     p.set_defaults(func=cmd_link)
+
+    p = sub.add_parser("export", help="Write an outreach CSV to data/")
+    p.add_argument("preset", nargs="?", default="call-list", choices=list(export.PRESETS),
+                   help="call-list (default), email-list, lookup, or all")
+    p.add_argument("--city")
+    p.add_argument("--out", help="Output path (default: data/<preset>-<date>.csv)")
+    p.add_argument("--all-stages", action="store_true",
+                   help="Include leads already contacted, won, lost or skipped")
+    p.set_defaults(func=cmd_export)
 
     p = sub.add_parser("list", help="Show leads in the local database")
     p.add_argument("--city")

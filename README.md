@@ -29,10 +29,17 @@ python -m leadfinder match
 python -m leadfinder links --status review
 python -m leadfinder link 12 confirm      # or: link 12 reject
 
-# The call list: has a phone, no website (or social media only), no chains
+# The call list in the terminal: has a phone, no website (or social media only), no chains
 python -m leadfinder list --has-phone --no-website
-python -m leadfinder list --has-phone --no-website --csv > data/call-list.csv
+
+# Outreach spreadsheets, written to data/<preset>-<date>.csv
+python -m leadfinder export                # call-list: phone, no website
+python -m leadfinder export email-list     # email listed, no website
+python -m leadfinder export lookup         # no website, no contact info: find a number by hand
+python -m leadfinder export all --all-stages
 ```
+
+Exports only include leads in the `new` or `qualified` stage, so businesses you've already contacted drop off (`--all-stages` brings them back). Anyone on the do-not-contact list is always left out. The `notes` column is for your own use in the spreadsheet. It isn't read back into the database.
 
 Running fetches again is safe. Source fields get refreshed, while your pipeline stage, contact info you added, and link decisions stay the same.
 
