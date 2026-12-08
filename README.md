@@ -39,6 +39,28 @@ python -m leadfinder export lookup         # no website, no contact info: find a
 python -m leadfinder export all --all-stages
 ```
 
+Every command takes `--city`, so you can work one area at a time (e.g. `fetch-osm --city Denver`, `export --city Denver`).
+
+### Logging outreach
+
+```bash
+python -m leadfinder find "casey"                      # look up a lead's id by name, phone or email
+python -m leadfinder log 881 phone voicemail -n "left msg, ask for Dave"
+python -m leadfinder log 881 phone callback -n "call back Thu after 2pm"
+python -m leadfinder log 33 email sent
+python -m leadfinder show 881                          # details + full history
+python -m leadfinder stage 881 meeting                 # move a stage by hand
+python -m leadfinder dnc 881 --reason "asked not to be contacted"
+```
+
+| Channel | Outcomes |
+|---|---|
+| phone | no_answer, voicemail, callback, interested, not_interested, wrong_number |
+| email | sent, replied, interested, not_interested, bounced |
+| in_person | visited, callback, interested, not_interested |
+
+Logging moves the stage forward on its own: any attempt → `contacted`; callback, replied or interested → `replied`; not_interested → `lost`. Stages never move backward automatically, and you can't log outreach to anyone on the do-not-contact list.
+
 Exports only include leads in the `new` or `qualified` stage, so businesses you've already contacted drop off (`--all-stages` brings them back). Anyone on the do-not-contact list is always left out. The `notes` column is for your own use in the spreadsheet. It isn't read back into the database.
 
 Running fetches again is safe. Source fields get refreshed, while your pipeline stage, contact info you added, and link decisions stay the same.
@@ -63,8 +85,9 @@ Note: many SOS entries are home-based LLCs or holding companies, so the principa
 - [x] OpenStreetMap source + fuzzy matching against SOS records (name + address)
 - [ ] Website check: guess likely domains, classify as none / social-only / platform-only / live / broken
 - [ ] Lead scoring
-- [ ] Outreach: email drafts, call scripts, outreach log, follow-up reminders
-- [ ] Do-not-contact list checked before any lead is shown
+- [x] CSV exports for outreach
+- [x] Outreach log, stages, do-not-contact list
+- [ ] Email drafts, call scripts, follow-up reminders
 - [ ] Demo-site generator (one-page mockup per lead)
 
 ## Data and privacy

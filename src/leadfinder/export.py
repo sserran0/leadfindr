@@ -37,7 +37,8 @@ SELECT l.id, l.name, l.category, l.phone, l.email, l.social_url, l.website,
            ORDER BY k.score DESC LIMIT 1)) AS registered_on,
        l.stage,
        (SELECT COUNT(*) FROM outreach_log o WHERE o.lead_id = l.id) AS times_contacted,
-       (SELECT MAX(o.created_at) FROM outreach_log o WHERE o.lead_id = l.id) AS last_contacted,
+       (SELECT datetime(MAX(o.created_at), 'localtime') FROM outreach_log o
+        WHERE o.lead_id = l.id) AS last_contacted,
        (SELECT o.outcome FROM outreach_log o WHERE o.lead_id = l.id
         ORDER BY o.created_at DESC, o.id DESC LIMIT 1) AS last_outcome,
        l.source,

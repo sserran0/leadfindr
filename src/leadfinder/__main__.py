@@ -6,7 +6,7 @@ import argparse
 import csv
 import sys
 
-from . import config, db, export
+from . import config, db, export, outreach
 from .enrich import match
 from .sources import colorado_sos, osm
 
@@ -90,6 +90,78 @@ def cmd_export(args) -> int:
     return 0
 
 
+def _fail(err: Exception) -> int:
+    print(err, file=sys.stderr)
+    return 1
+
+
+def cmd_log(args) -> int:
+    conn = db.connect(config.db_path())
+    try:
+        old, new = outreach.log_attempt(conn, args.lead_id, args.channel, args.outcome, args.notes)
+    except outreach.OutreachError as e:
+        return _fail(e)
+    name = outreach.get_lead(conn, args.lead_id)["name"]
+    change = f"{old} -> {new}" if old != new else f"stays {new}"
+    print(f"Logged {args.channel} {args.outcome} for {name} (stage {change}).")
+    return 0
+
+
+def cmd_stage(args) -> int:
+    conn = db.connect(config.db_path())
+    try:
+        old, new = outreach.set_stage(conn, args.lead_id, args.stage)
+    except outreach.OutreachError as e:
+        return _fail(e)
+    print(f"{outreach.get_lead(conn, args.lead_id)['name']}: {old} -> {new}")
+    return 0
+
+
+def cmd_dnc(args) -> int:
+    conn = db.connect(config.db_path())
+    try:
+        label = outreach.add_do_not_contact(conn, args.lead_id, args.phone, args.email, args.reason)
+    except outreach.OutreachError as e:
+        return _fail(e)
+    print(f"Added {label} to do-not-contact. They won't appear in exports again.")
+    return 0
+
+
+def cmd_find(args) -> int:
+    conn = db.connect(config.db_path())
+    rows = outreach.find(conn, args.text)
+    if not rows:
+        print("No matches.")
+        return 0
+    for r in rows:
+        print(f"{r['id']:>6}  {r['stage']:9}  {r['name'][:38]:38}  {(r['phone'] or '-'):16}  "
+              f"{r['city'] or ''}")
+    return 0
+
+
+def cmd_show(args) -> int:
+    conn = db.connect(config.db_path())
+    try:
+        lead = outreach.get_lead(conn, args.lead_id)
+    except outreach.OutreachError as e:
+        return _fail(e)
+    print(f"{lead['name']}  (id {lead['id']}, {lead['source']})")
+    for label, key in [("Category", "category"), ("Address", "address"), ("City", "city"),
+                       ("Phone", "phone"), ("Email", "email"), ("Website", "website"),
+                       ("Social", "social_url"), ("Website status", "website_status"),
+                       ("Registered", "formed_on"), ("Stage", "stage")]:
+        if lead[key]:
+            print(f"  {label + ':':16}{lead[key]}")
+    if outreach.is_do_not_contact(conn, lead):
+        print("  ** On the do-not-contact list **")
+    log = outreach.history(conn, args.lead_id)
+    print(f"  History:        {'none yet' if not log else ''}")
+    for h in log:
+        note = f" - {h['notes']}" if h["notes"] else ""
+        print(f"    {h['created_at']}  {h['channel']:9} {h['outcome']}{note}")
+    return 0
+
+
 def cmd_list(args) -> int:
     conn = db.connect(config.db_path())
     rows = db.list_leads(
@@ -158,6 +230,36 @@ def main(argv: list[str] | None = None) -> int:
     p.add_argument("--all-stages", action="store_true",
                    help="Include leads already contacted, won, lost or skipped")
     p.set_defaults(func=cmd_export)
+
+    all_outcomes = sorted({o for v in outreach.OUTCOMES.values() for o in v})
+    p = sub.add_parser("log", help="Record a call, email or visit",
+                       description="Outcomes: " + "; ".join(
+                           f"{c}: {', '.join(o)}" for c, o in outreach.OUTCOMES.items()))
+    p.add_argument("lead_id", type=int)
+    p.add_argument("channel", choices=outreach.CHANNELS)
+    p.add_argument("outcome", choices=all_outcomes)
+    p.add_argument("--notes", "-n", help='e.g. "owner is Maria, call back after 2pm"')
+    p.set_defaults(func=cmd_log)
+
+    p = sub.add_parser("stage", help="Set a lead's stage by hand (e.g. meeting, won)")
+    p.add_argument("lead_id", type=int)
+    p.add_argument("stage", choices=outreach.STAGES)
+    p.set_defaults(func=cmd_stage)
+
+    p = sub.add_parser("dnc", help="Add a lead, phone or email to do-not-contact")
+    p.add_argument("lead_id", type=int, nargs="?")
+    p.add_argument("--phone")
+    p.add_argument("--email")
+    p.add_argument("--reason")
+    p.set_defaults(func=cmd_dnc)
+
+    p = sub.add_parser("find", help="Search leads by name, phone or email")
+    p.add_argument("text")
+    p.set_defaults(func=cmd_find)
+
+    p = sub.add_parser("show", help="Show one lead with its outreach history")
+    p.add_argument("lead_id", type=int)
+    p.set_defaults(func=cmd_show)
 
     p = sub.add_parser("list", help="Show leads in the local database")
     p.add_argument("--city")
