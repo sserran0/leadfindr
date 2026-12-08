@@ -63,13 +63,18 @@ class OsmRecord:
     is_chain: int           # 1 if tagged with a brand (chains already have sites)
 
 
-def build_query(city: str, state: str = "Colorado", timeout: int = 90) -> str:
-    """Overpass QL for named businesses inside a city's boundary."""
+def build_query(city: str, state: str = "Colorado", timeout: int = 180) -> str:
+    """Overpass QL for named businesses inside a city's boundary.
+
+    Cities are usually admin_level 8. Consolidated city-counties like Denver
+    can be mapped at the county level (6), so both are accepted; counties
+    named after a city ("Larimer County") don't collide with city names.
+    """
     city_q = city.replace('"', '\\"')
     state_q = state.replace('"', '\\"')
     return f"""[out:json][timeout:{timeout}];
 area["name"="{state_q}"]["boundary"="administrative"]["admin_level"="4"]->.st;
-area["name"="{city_q}"]["boundary"="administrative"]["admin_level"="8"](area.st)->.a;
+area["name"="{city_q}"]["boundary"="administrative"]["admin_level"~"^(6|8)$"](area.st)->.a;
 (
   nwr["name"]["shop"](area.a);
   nwr["name"]["craft"](area.a);
@@ -150,7 +155,7 @@ def parse_element(el: dict) -> OsmRecord | None:
     )
 
 
-def _post(query: str, timeout: int = 120) -> dict:
+def _post(query: str, timeout: int = 240) -> dict:
     body = urllib.parse.urlencode({"data": query}).encode("utf-8")
     req = urllib.request.Request(ENDPOINT, data=body, headers={"User-Agent": USER_AGENT})
     with urllib.request.urlopen(req, timeout=timeout) as resp:

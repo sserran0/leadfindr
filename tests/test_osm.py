@@ -61,7 +61,7 @@ def test_chain_detection_and_unnamed_skipped():
 
 def test_query_targets_city_inside_state():
     q = osm.build_query("Fort Collins")
-    assert '["name"="Fort Collins"]' in q and '["admin_level"="8"]' in q
+    assert '["name"="Fort Collins"]' in q and '["admin_level"~"^(6|8)$"]' in q
     assert '["name"="Colorado"]' in q and "(area.st)" in q
     assert "out center tags;" in q
 
@@ -72,7 +72,7 @@ def test_fetch_dedupes_and_fills_city(monkeypatch):
         el({"name": "A", "shop": "bakery"}, id_=1),
         el({"name": "B", "shop": "books", "addr:city": "Timnath"}, id_=2),
     ]}
-    monkeypatch.setattr(osm, "_post", lambda q, timeout=120: data)
+    monkeypatch.setattr(osm, "_post", lambda q, timeout=240: data)
     recs = osm.fetch("Fort Collins")
     assert [r.name for r in recs] == ["A", "B"]
     assert recs[0].city == "Fort Collins" and recs[1].city == "Timnath"
