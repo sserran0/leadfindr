@@ -29,7 +29,24 @@ def cmd_fetch_sos(args) -> int:
 
 def cmd_fetch_osm(args) -> int:
     print(f"Querying OpenStreetMap for businesses in {args.city}, {args.state}...")
-    records = osm.fetch(args.city, args.state)
+
+    def progress(group, count, error):
+        if error:
+            print(f"  {group:20} failed: servers busy ({error})")
+        else:
+            print(f"  {group:20} {count}")
+
+    try:
+        result = osm.fetch(args.city, args.state, on_progress=progress)
+    except osm.OverpassError as e:
+        print(f"OpenStreetMap error: {e}", file=sys.stderr)
+        return 1
+    if result.failed and not result.records:
+        print("\nAll OpenStreetMap servers are busy right now. Nothing was changed. "
+              "Try again in a few minutes.", file=sys.stderr)
+        return 1
+
+    records = result.records
     conn = db.connect(config.db_path())
     new, updated = db.upsert_leads(conn, osm.SOURCE_NAME, records)
     by_status: dict[str, int] = {}
@@ -40,6 +57,9 @@ def cmd_fetch_osm(args) -> int:
     print(f"Done: {len(records)} businesses ({new} new, {updated} updated), {chains} chains")
     for status in ("none", "social_only", "platform_only", "listed"):
         print(f"  {status:14} {by_status.get(status, 0)}")
+    if result.failed:
+        print(f"\nMissing: {', '.join(result.failed)}. Run the same command again later "
+              "to fill them in (re-running is safe).")
     if not records:
         print("No results. Check the city name matches OpenStreetMap's boundary name.")
     return 0

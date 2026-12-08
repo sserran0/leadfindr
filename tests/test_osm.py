@@ -72,10 +72,75 @@ def test_fetch_dedupes_and_fills_city(monkeypatch):
         el({"name": "A", "shop": "bakery"}, id_=1),
         el({"name": "B", "shop": "books", "addr:city": "Timnath"}, id_=2),
     ]}
-    monkeypatch.setattr(osm, "_post", lambda q, timeout=240: data)
-    recs = osm.fetch("Fort Collins")
-    assert [r.name for r in recs] == ["A", "B"]
-    assert recs[0].city == "Fort Collins" and recs[1].city == "Timnath"
+    monkeypatch.setattr(osm, "_sleep", lambda s: None)
+    monkeypatch.setattr(osm, "_post_once", lambda endpoint, q, timeout=240: data)
+    result = osm.fetch("Fort Collins")
+    # every group returns the same elements; each business is kept once
+    assert [r.name for r in result.records] == ["A", "B"]
+    assert result.records[0].city == "Fort Collins" and result.records[1].city == "Timnath"
+    assert result.failed == []
+
+
+def test_one_query_per_group():
+    q = osm.build_query("Denver", groups=["trades"])
+    assert '["craft"]' in q and '["shop"]' not in q
+
+
+def test_falls_back_to_next_server_on_502(monkeypatch):
+    calls = []
+
+    def fake(endpoint, q, timeout=240):
+        calls.append(endpoint)
+        if endpoint == osm.ENDPOINTS[0]:
+            raise osm._Retryable("HTTP 502")
+        return {"elements": [el({"name": "A", "shop": "bakery"})]}
+
+    monkeypatch.setattr(osm, "_sleep", lambda s: None)
+    monkeypatch.setattr(osm, "_post_once", fake)
+    result = osm.fetch("Denver")
+    assert [r.name for r in result.records] == ["A"]
+    assert calls[:2] == [osm.ENDPOINTS[0], osm.ENDPOINTS[1]]
+
+
+def test_failed_group_is_reported_and_others_still_load(monkeypatch):
+    def fake(endpoint, q, timeout=240):
+        if '["craft"]' in q:
+            raise osm._Retryable("HTTP 504")
+        return {"elements": [el({"name": "A", "shop": "bakery"})]}
+
+    sleeps = []
+    monkeypatch.setattr(osm, "_sleep", sleeps.append)
+    monkeypatch.setattr(osm, "_post_once", fake)
+    result = osm.fetch("Denver")
+    assert result.failed == ["trades"]
+    assert [r.name for r in result.records] == ["A"]
+    assert 10 in sleeps and 30 in sleeps  # backed off before giving up on trades
+
+
+def test_runtime_error_remark_counts_as_failure(monkeypatch):
+    class Resp:
+        def __enter__(self): return self
+        def __exit__(self, *a): return False
+        def read(self):
+            return b'{"elements": [], "remark": "runtime error: Query timed out"}'
+
+    monkeypatch.setattr(osm.urllib.request, "urlopen", lambda req, timeout=0: Resp())
+    import pytest
+    with pytest.raises(osm._Retryable):
+        osm._post_once(osm.ENDPOINTS[0], "q")
+
+
+def test_cli_reports_busy_servers_without_traceback(monkeypatch, tmp_path, capsys):
+    from leadfinder.__main__ import main
+
+    def always_busy(endpoint, q, timeout=240):
+        raise osm._Retryable("HTTP 502")
+
+    monkeypatch.setenv("LEADFINDER_DB", str(tmp_path / "t.db"))
+    monkeypatch.setattr(osm, "_sleep", lambda s: None)
+    monkeypatch.setattr(osm, "_post_once", always_busy)
+    assert main(["fetch-osm", "--city", "Denver"]) == 1
+    assert "servers are busy" in capsys.readouterr().err
 
 
 def test_upsert_keeps_contact_info_you_added():
