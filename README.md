@@ -11,7 +11,7 @@ Early. It pulls recent business registrations from the Colorado Secretary of Sta
 ```bash
 python -m venv .venv
 source .venv/bin/activate        # Windows: .venv\Scripts\activate
-pip install -e ".[dev]"
+pip install -e ".[dev]"          # includes the web UI packages
 cp .env.example .env              # optional settings
 ```
 
@@ -89,6 +89,15 @@ Running fetches again is safe. Source fields get refreshed, while your pipeline 
 ### How matching works
 
 Each SOS–OSM pair that shares a word in its name gets a score from name similarity and address agreement. At 0.85 or above with a strong name match, the pair links automatically. Between 0.70 and 0.85 it waits for your review. SOS addresses are often the owner's home, so a different address sends a pair to review instead of ruling it out, and neighbors with the same address can't auto-link on the address alone.
+
+## Web UI (in progress)
+
+```bash
+pip install -e ".[ui]"
+python -m leadfinder serve        # http://127.0.0.1:8000  (API docs at /docs)
+```
+
+The UI is being built in small PRs: API first, then the leads table, lead detail, and pipeline board. See [docs/ui-walkthrough.md](docs/ui-walkthrough.md) for how it works and why.
 
 ## Data sources
 

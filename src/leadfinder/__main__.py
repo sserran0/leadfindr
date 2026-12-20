@@ -215,6 +215,20 @@ def cmd_show(args) -> int:
     return 0
 
 
+def cmd_serve(args) -> int:
+    try:
+        import uvicorn
+        from .api import create_app
+    except ImportError:
+        print('The web UI needs extra packages. Install them with:  pip install -e ".[ui]"',
+              file=sys.stderr)
+        return 1
+    print(f"leadfindr running at http://{args.host}:{args.port}  (API docs: /docs)")
+    print("Press Ctrl+C to stop.")
+    uvicorn.run(create_app(), host=args.host, port=args.port, log_level="warning")
+    return 0
+
+
 def cmd_list(args) -> int:
     conn = db.connect(config.db_path())
     rows = db.list_leads(
@@ -322,6 +336,12 @@ def main(argv: list[str] | None = None) -> int:
     p = sub.add_parser("show", help="Show one lead with its outreach history")
     p.add_argument("lead_id", type=int)
     p.set_defaults(func=cmd_show)
+
+    p = sub.add_parser("serve", help="Run the web UI and API locally")
+    p.add_argument("--host", default="127.0.0.1",
+                   help="Default 127.0.0.1 keeps it on your machine only")
+    p.add_argument("--port", type=int, default=8000)
+    p.set_defaults(func=cmd_serve)
 
     p = sub.add_parser("list", help="Show leads in the local database")
     p.add_argument("--city")
