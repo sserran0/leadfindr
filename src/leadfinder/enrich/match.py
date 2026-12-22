@@ -110,15 +110,25 @@ def _tokens(name: str) -> set[str]:
     return {t for t in normalize_name(name).split() if len(t) > 1}
 
 
-def candidate_pairs(sos_rows, osm_rows):
-    """Only compare pairs that share at least one name token (keeps it fast)."""
+COMMON_TOKEN_LIMIT = 150  # words shared by more OSM names than this don't count as a link
+
+
+def candidate_pairs(sos_rows, osm_rows, common_limit: int = COMMON_TOKEN_LIMIT):
+    """Only compare pairs that share at least one distinctive name word.
+
+    Words like "denver", "services" or "and" appear in hundreds of names; using
+    them would compare nearly everything with everything in a big city. A name
+    made only of common words still falls back to them so it isn't skipped.
+    """
     index = defaultdict(list)
     for o in osm_rows:
         for t in _tokens(o["name"]):
             index[t].append(o)
     for s in sos_rows:
+        tokens = _tokens(s["name"])
+        distinctive = {t for t in tokens if len(index.get(t, ())) <= common_limit}
         seen = set()
-        for t in _tokens(s["name"]):
+        for t in distinctive or tokens:
             for o in index.get(t, ()):
                 if o["id"] not in seen:
                     seen.add(o["id"])

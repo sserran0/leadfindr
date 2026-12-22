@@ -54,6 +54,17 @@ def test_candidate_pairs_only_compare_shared_tokens():
     assert pairs == {(1, 10), (1, 11)}
 
 
+def test_candidate_pairs_ignore_common_words():
+    osm = [{"id": i, "name": f"Denver Shop {i}"} for i in range(5)]
+    osm.append({"id": 99, "name": "Denver Bike Works"})
+    sos = [{"id": 1, "name": "Denver Bike Works LLC"}, {"id": 2, "name": "Denver Shop"}]
+    pairs = {(s["id"], o["id"]) for s, o in match.candidate_pairs(sos, osm, common_limit=3)}
+    # "denver" is common, so SOS 1 only pairs through "bike"/"works"
+    assert {p for p in pairs if p[0] == 1} == {(1, 99)}
+    # SOS 2 has only common words, so it falls back to them instead of being skipped
+    assert {p for p in pairs if p[0] == 2} == {(2, i) for i in range(5)} | {(2, 99)}
+
+
 def sos_rec(id_, name, address):
     return SosRecord(id_, name, address, "Fort Collins", "CO", "80524", "DLLC",
                      "Good Standing", "2026-11-01", None)

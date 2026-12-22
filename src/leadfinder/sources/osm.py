@@ -12,12 +12,24 @@ run them in a loop. https://wiki.openstreetmap.org/wiki/Overpass_API
 from __future__ import annotations
 
 import json
+import time
+import urllib.error
 import urllib.parse
 import urllib.request
-from dataclasses import dataclass
+from dataclasses import dataclass, field
 from urllib.parse import urlparse
 
-ENDPOINT = "https://overpass-api.de/api/interpreter"
+# Public Overpass servers, tried in order. The main one is often overloaded
+# (502/504), especially for big cities, so we fall back to the others.
+ENDPOINTS = (
+    "https://overpass-api.de/api/interpreter",
+    "https://overpass.kumi.systems/api/interpreter",
+    "https://overpass.private.coffee/api/interpreter",
+)
+RETRYABLE_STATUS = {429, 502, 503, 504}
+ROUNDS = 3                 # passes through all servers before giving up on a group
+BACKOFF_SECONDS = (0, 10, 30)
+PAUSE_BETWEEN_GROUPS = 2   # be polite to a shared community service
 SOURCE_NAME = "osm"
 USER_AGENT = "leadfindr/0.1 (https://github.com/sserran0/leadfindr)"
 
@@ -63,20 +75,33 @@ class OsmRecord:
     is_chain: int           # 1 if tagged with a brand (chains already have sites)
 
 
-def build_query(city: str, state: str = "Colorado", timeout: int = 90) -> str:
-    """Overpass QL for named businesses inside a city's boundary."""
+# One query per group keeps each request small enough for busy servers.
+GROUPS = {
+    "shops": 'nwr["name"]["shop"](area.a);',
+    "trades": 'nwr["name"]["craft"](area.a);',
+    "offices": 'nwr["name"]["office"](area.a);',
+    "healthcare": 'nwr["name"]["healthcare"](area.a);',
+    "food and services": f'nwr["name"]["amenity"~"^({AMENITY_VALUES})$"](area.a);',
+    "fitness and leisure": f'nwr["name"]["leisure"~"^({LEISURE_VALUES})$"](area.a);',
+}
+
+
+def build_query(city: str, state: str = "Colorado", timeout: int = 180,
+                groups: list[str] | None = None) -> str:
+    """Overpass QL for named businesses inside a city's boundary.
+
+    Cities are usually admin_level 8. Consolidated city-counties like Denver
+    can be mapped at the county level (6), so both are accepted; counties
+    named after a city ("Larimer County") don't collide with city names.
+    """
     city_q = city.replace('"', '\\"')
     state_q = state.replace('"', '\\"')
+    selectors = "\n".join("  " + GROUPS[g] for g in (groups or GROUPS))
     return f"""[out:json][timeout:{timeout}];
 area["name"="{state_q}"]["boundary"="administrative"]["admin_level"="4"]->.st;
-area["name"="{city_q}"]["boundary"="administrative"]["admin_level"="8"](area.st)->.a;
+area["name"="{city_q}"]["boundary"="administrative"]["admin_level"~"^(6|8)$"](area.st)->.a;
 (
-  nwr["name"]["shop"](area.a);
-  nwr["name"]["craft"](area.a);
-  nwr["name"]["office"](area.a);
-  nwr["name"]["healthcare"](area.a);
-  nwr["name"]["amenity"~"^({AMENITY_VALUES})$"](area.a);
-  nwr["name"]["leisure"~"^({LEISURE_VALUES})$"](area.a);
+{selectors}
 );
 out center tags;"""
 
@@ -150,23 +175,81 @@ def parse_element(el: dict) -> OsmRecord | None:
     )
 
 
-def _post(query: str, timeout: int = 120) -> dict:
+class OverpassError(RuntimeError):
+    pass
+
+
+class _Retryable(Exception):
+    pass
+
+
+@dataclass
+class FetchResult:
+    records: list[OsmRecord] = field(default_factory=list)
+    failed: list[str] = field(default_factory=list)   # groups no server could answer
+
+
+_sleep = time.sleep  # swapped out in tests
+
+
+def _post_once(endpoint: str, query: str, timeout: int = 240) -> dict:
     body = urllib.parse.urlencode({"data": query}).encode("utf-8")
-    req = urllib.request.Request(ENDPOINT, data=body, headers={"User-Agent": USER_AGENT})
-    with urllib.request.urlopen(req, timeout=timeout) as resp:
-        return json.loads(resp.read().decode("utf-8"))
+    req = urllib.request.Request(endpoint, data=body, headers={"User-Agent": USER_AGENT})
+    try:
+        with urllib.request.urlopen(req, timeout=timeout) as resp:
+            data = json.loads(resp.read().decode("utf-8"))
+    except urllib.error.HTTPError as e:
+        if e.code in RETRYABLE_STATUS:
+            raise _Retryable(f"{endpoint}: HTTP {e.code}") from e
+        raise OverpassError(f"{endpoint} rejected the query: HTTP {e.code}") from e
+    except (urllib.error.URLError, TimeoutError, json.JSONDecodeError) as e:
+        raise _Retryable(f"{endpoint}: {e}") from e
+    # A query that runs out of time can still come back as 200 with partial
+    # results and a "runtime error" remark; partial data would look complete.
+    remark = data.get("remark") or ""
+    if "runtime error" in remark.lower():
+        raise _Retryable(f"{endpoint}: {remark[:120]}")
+    return data
 
 
-def fetch(city: str, state: str = "Colorado") -> list[OsmRecord]:
-    data = _post(build_query(city, state))
-    records = []
+def _post(query: str) -> dict:
+    """Try each server, a few rounds with backoff. Raises _Retryable if all fail."""
+    last = None
+    for round_ in range(ROUNDS):
+        if BACKOFF_SECONDS[round_]:
+            _sleep(BACKOFF_SECONDS[round_])
+        for endpoint in ENDPOINTS:
+            try:
+                return _post_once(endpoint, query)
+            except _Retryable as e:
+                last = e
+    raise _Retryable(str(last))
+
+
+def fetch(city: str, state: str = "Colorado", on_progress=None) -> FetchResult:
+    """Query each business group separately; a group that fails doesn't sink the rest."""
+    result = FetchResult()
     seen = set()
-    for el in data.get("elements", []):
-        rec = parse_element(el)
-        if rec and rec.source_id not in seen:
-            seen.add(rec.source_id)
-            # Businesses inside the city boundary often lack addr:city; fill it in
-            if not rec.city:
-                rec.city = city
-            records.append(rec)
-    return records
+    for i, group in enumerate(GROUPS):
+        if i:
+            _sleep(PAUSE_BETWEEN_GROUPS)
+        try:
+            data = _post(build_query(city, state, groups=[group]))
+        except _Retryable as e:
+            result.failed.append(group)
+            if on_progress:
+                on_progress(group, None, str(e))
+            continue
+        count = 0
+        for el in data.get("elements", []):
+            rec = parse_element(el)
+            if rec and rec.source_id not in seen:
+                seen.add(rec.source_id)
+                # Businesses inside the city boundary often lack addr:city; fill it in
+                if not rec.city:
+                    rec.city = city
+                result.records.append(rec)
+                count += 1
+        if on_progress:
+            on_progress(group, count, None)
+    return result
