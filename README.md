@@ -41,6 +41,27 @@ python -m leadfinder export all --all-stages
 
 Every command takes `--city`, so you can work one area at a time (e.g. `fetch-osm --city Denver`, `export --city Denver`).
 
+### Checking for existing websites
+
+OpenStreetMap often just doesn't list a business's website. Before calling, check:
+
+```bash
+python -m leadfinder check-websites --city Denver --callable   # leads with a phone/email first
+python -m leadfinder check-websites --city Denver              # everything else (slower)
+python -m leadfinder export broken-sites                       # listed sites that are down or parked
+```
+
+For each lead with no website listed, it tries the domain from a business email (`info@joesbakery.com`) and then guesses from the name (`joesbakery.com`, `joes-bakery.com`, `joesbakerydenver.com`, ...). Guesses that don't exist are skipped. Live pages are loaded and checked for the business name:
+
+| Result | Meaning | What happens |
+|---|---|---|
+| found | live page with the business name on it | marked as having a website, dropped from call/email lists |
+| maybe | live page, name not confirmed | stays a lead; URL in the `possible_website` export column, check by hand |
+| not_found | nothing live at any guess | stays a lead |
+| live / broken | a listed website loads, or is down/parked | broken ones show up in `export broken-sites` |
+
+Parked or for-sale domains never count as a website. Checked leads are skipped for 30 days (`--recheck` to redo). It refuses to run while offline, so a dropped connection can't mark every site as broken. Stopping with Ctrl+C keeps finished checks.
+
 ### Logging outreach
 
 ```bash
@@ -83,7 +104,7 @@ Note: many SOS entries are home-based LLCs or holding companies, so the principa
 
 - [x] Colorado SOS fetch → SQLite
 - [x] OpenStreetMap source + fuzzy matching against SOS records (name + address)
-- [ ] Website check: guess likely domains, classify as none / social-only / platform-only / live / broken
+- [x] Website check: email domain + name-based guesses, live/broken check for listed sites
 - [ ] Lead scoring
 - [x] CSV exports for outreach
 - [x] Outreach log, stages, do-not-contact list

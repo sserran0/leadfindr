@@ -17,19 +17,22 @@ PRESETS = {
     # No website and no contact info listed: look these up by hand
     "lookup": (f"l.is_chain = 0 AND {NO_SITE} AND (l.phone IS NULL OR l.phone = '') "
                "AND (l.email IS NULL OR l.email = '')"),
+    # Listed website is down or parked: pitch a fix/rebuild
+    "broken-sites": ("l.is_chain = 0 AND l.website_status = 'broken' AND "
+                     "((l.phone IS NOT NULL AND l.phone != '') OR (l.email IS NOT NULL AND l.email != ''))"),
     # Everything, chains included
     "all": "1 = 1",
 }
 
 COLUMNS = [
     "id", "name", "category", "phone", "email", "social_url", "website",
-    "website_status", "address", "city", "zip", "registered_on", "stage",
+    "website_status", "website_check", "possible_website", "address", "city", "zip", "registered_on", "stage",
     "times_contacted", "last_contacted", "last_outcome", "source", "notes",
 ]
 
 QUERY = """
 SELECT l.id, l.name, l.category, l.phone, l.email, l.social_url, l.website,
-       l.website_status, l.address, l.city, l.zip,
+       l.website_status, l.website_check, l.possible_website, l.address, l.city, l.zip,
        -- formation date: the lead's own (SOS) or from a linked SOS registration
        COALESCE(l.formed_on, (
            SELECT s.formed_on FROM lead_links k JOIN leads s ON s.id = k.sos_lead_id

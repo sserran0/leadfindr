@@ -7,7 +7,7 @@ import csv
 import sys
 
 from . import config, db, export, outreach
-from .enrich import match
+from .enrich import match, website
 from .sources import colorado_sos, osm
 
 
@@ -97,6 +97,39 @@ def cmd_link(args) -> int:
         return 0
     print(f"No link with id {args.link_id}.", file=sys.stderr)
     return 1
+
+
+def cmd_check_websites(args) -> int:
+    conn = db.connect(config.db_path())
+    leads = website.select_leads(conn, city=args.city, callable_only=args.callable,
+                                 recheck=args.recheck, limit=args.limit)
+    if not leads:
+        print("Nothing to check. Leads checked in the last 30 days are skipped (--recheck to redo).")
+        return 0
+    if not website.online():
+        print("Can't reach the internet right now, so nothing was checked "
+              "(otherwise every site would look broken).", file=sys.stderr)
+        return 1
+    print(f"Checking {len(leads)} leads ({args.workers} at a time). "
+          "Safe to stop with Ctrl+C; finished checks are saved.")
+
+    def progress(done, total, c):
+        if done % 25 == 0 or done == total:
+            print(f"  {done}/{total}  found {c['found']}  maybe {c['maybe']}  "
+                  f"none {c['not_found']}  |  listed: live {c['live']}  broken {c['broken']}")
+
+    try:
+        c = website.run(conn, leads, workers=args.workers, on_progress=progress)
+    except KeyboardInterrupt:
+        print("\nStopped. Checks finished so far are saved; run again to continue.")
+        return 130
+    print(f"\nDone. {c['found']} already have a website (dropped from your call/email lists).")
+    if c["maybe"]:
+        print(f"{c['maybe']} might have one; see the possible_website column in your export.")
+    if c["broken"]:
+        print(f"{c['broken']} listed websites are down or parked: "
+              "python -m leadfinder export broken-sites")
+    return 0
 
 
 def cmd_export(args) -> int:
@@ -242,9 +275,18 @@ def main(argv: list[str] | None = None) -> int:
     p.add_argument("action", choices=["confirm", "reject"])
     p.set_defaults(func=cmd_link)
 
+    p = sub.add_parser("check-websites", help="Find out which leads already have a website")
+    p.add_argument("--city")
+    p.add_argument("--callable", action="store_true",
+                   help="Only leads with a phone or email (fastest way to clean your lists)")
+    p.add_argument("--limit", type=int, help="Check at most this many leads")
+    p.add_argument("--recheck", action="store_true", help="Include leads checked in the last 30 days")
+    p.add_argument("--workers", type=int, default=16, help="Parallel checks (default 16)")
+    p.set_defaults(func=cmd_check_websites)
+
     p = sub.add_parser("export", help="Write an outreach CSV to data/")
     p.add_argument("preset", nargs="?", default="call-list", choices=list(export.PRESETS),
-                   help="call-list (default), email-list, lookup, or all")
+                   help="call-list (default), email-list, lookup, broken-sites, or all")
     p.add_argument("--city")
     p.add_argument("--out", help="Output path (default: data/<preset>-<date>.csv)")
     p.add_argument("--all-stages", action="store_true",
